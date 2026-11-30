@@ -316,6 +316,11 @@ local on_attach = function(client, bufnr)
 end
 
 local capabilities = require("cmp_nvim_lsp").default_capabilities(vim.lsp.protocol.make_client_capabilities())
+-- Offer only UTF-16 so every server attached to a buffer counts positions the same way.
+-- Otherwise biome and ts7 pick UTF-8 while graphql uses UTF-16, and ranges drift on
+-- lines with non-ASCII characters.
+capabilities.general = capabilities.general or {}
+capabilities.general.positionEncodings = { 'utf-16' }
 
 vim.lsp.config('*', {
   capabilities = capabilities,
@@ -381,28 +386,89 @@ local ts_ls_settings = {
  },
 }
 
-vim.lsp.config('ts_ls', {
-  on_init = function(client)
-    client.server_capabilities.documentFormattingProvider = false
-    client.server_capabilities.documentRangeFormattingProvider = false
-  end,
-  on_exit = function(code, signal, client_id)
-    local client = vim.lsp.get_client_by_id(client_id)
-    local client_name = client and client.name or "ts_ls"
+-- Biome formats TS/JS, so the TypeScript servers shouldn't.
+local function disable_ts_formatting(client)
+  client.server_capabilities.documentFormattingProvider = false
+  client.server_capabilities.documentRangeFormattingProvider = false
+end
 
-    if code ~= 0 or signal ~= 0 then
-      vim.notify(
-        string.format("TypeScript language server (%s) crashed! Exit code: %d, Signal: %d",
-                     client_name, code, signal),
-        vim.log.levels.ERROR
-      )
-    else
-      vim.notify(
-        string.format("TypeScript language server (%s) exited normally", client_name),
-        vim.log.levels.INFO
-      )
+local function notify_ts_exit(code, signal, client_id)
+  local client = vim.lsp.get_client_by_id(client_id)
+  local client_name = client and client.name or "typescript"
+
+  if code ~= 0 or signal ~= 0 then
+    vim.notify(
+      string.format("TypeScript language server (%s) crashed! Exit code: %d, Signal: %d",
+                   client_name, code, signal),
+      vim.log.levels.ERROR
+    )
+  else
+    vim.notify(
+      string.format("TypeScript language server (%s) exited normally", client_name),
+      vim.log.levels.INFO
+    )
+  end
+end
+
+-- TypeScript 7 ships its own language server (`tsc --lsp`) and no tsserver.js, so
+-- ts_ls can't use a TS 7 repo's TypeScript and silently falls back to the global
+-- install. Repos whose node_modules/.bin/tsc is TS 7 get the `ts7` server instead;
+-- everything else keeps ts_ls.
+local ts_root_markers = { 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb' }
+local ts7_roots = {}
+
+local function ts7_root(bufnr)
+  local root = vim.fs.root(bufnr, ts_root_markers)
+  if not root then
+    return nil
+  end
+  if ts7_roots[root] == nil then
+    local tsc = vim.fs.joinpath(root, 'node_modules/.bin/tsc')
+    local version = vim.fn.executable(tsc) == 1 and vim.fn.system({ tsc, '-v' }) or ''
+    ts7_roots[root] = version:match('Version 7%.') ~= nil
+  end
+  return ts7_roots[root] and root or nil
+end
+
+vim.lsp.config('ts7', {
+  cmd = function(dispatchers, config)
+    local tsc = vim.fs.joinpath(config.root_dir, 'node_modules/.bin/tsc')
+    return vim.lsp.rpc.start({ tsc, '--lsp', '--stdio' }, dispatchers)
+  end,
+  filetypes = { 'javascript', 'javascriptreact', 'typescript', 'typescriptreact' },
+  root_dir = function(bufnr, on_dir)
+    local root = ts7_root(bufnr)
+    if root then
+      on_dir(root)
     end
   end,
+  on_init = disable_ts_formatting,
+  on_exit = notify_ts_exit,
+  settings = {
+    typescript = {
+      inlayHints = {
+        parameterNames = { enabled = 'literals', suppressWhenArgumentMatchesName = true },
+        parameterTypes = { enabled = true },
+        variableTypes = { enabled = false },
+        propertyDeclarationTypes = { enabled = false },
+        functionLikeReturnTypes = { enabled = true },
+        enumMemberValues = { enabled = false },
+      },
+    },
+  },
+})
+
+local ts_ls_default_root_dir = vim.lsp.config.ts_ls.root_dir
+
+vim.lsp.config('ts_ls', {
+  root_dir = function(bufnr, on_dir)
+    if ts7_root(bufnr) then
+      return
+    end
+    ts_ls_default_root_dir(bufnr, on_dir)
+  end,
+  on_init = disable_ts_formatting,
+  on_exit = notify_ts_exit,
   settings = {
     typescript = ts_ls_settings,
     javascript = ts_ls_settings,
@@ -419,7 +485,7 @@ vim.lsp.config('ts_ls', {
   }
 })
 
-vim.lsp.enable({ 'gopls', 'yamlls', 'pyright', 'lua_ls', 'graphql', 'biome', 'ts_ls' })
+vim.lsp.enable({ 'gopls', 'yamlls', 'pyright', 'lua_ls', 'graphql', 'biome', 'ts_ls', 'ts7' })
 
 vim.diagnostic.config({
   float = {
