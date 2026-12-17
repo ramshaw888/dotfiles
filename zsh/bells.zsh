@@ -31,30 +31,21 @@ precmd() {
     local exit_code=$?
     # Skip if no command was run
     [[ -z "$_last_command" ]] && return
+    local cmd="$_last_command"
+    _last_command=""
+    # Ctrl-C'd commands (e.g. devstatus/dev-gen restarting a watcher) don't ring
+    ((exit_code == 130)) && return
     # Check if command matches any blacklist pattern
-    local should_skip=false
     for pattern in "${SOUND_BLACKLIST[@]}"; do
-        if [[ "$_last_command" =~ $pattern ]]; then
-            should_skip=true
-            break
-        fi
+        [[ "$cmd" =~ $pattern ]] && return
     done
-    # Skip sound if blacklisted
-    if [[ "$should_skip" == true ]]; then
-        _last_command=""
+    # Panes started by primary-apps-dev/dev-tmux.sh are tagged @dev_name; their watchers
+    # exiting or crashing shouldn't ring
+    if [[ -n $TMUX_PANE && -n $(tmux show-options -pqv -t "$TMUX_PANE" @dev_name 2>/dev/null) ]]; then
         return
     fi
-    # Extract the base command name (first word, remove path)
-    local cmd_name=$(echo "$_last_command" | awk '{print $1}' | xargs basename)
-
-    if [[ $exit_code -eq 0 ]]; then
-        # Success
-        (afplay /System/Library/Sounds/Frog.aiff &)
-        # (say -r 250 -v "Daniel" "$_last_command" &)
-    else
-        # Failure
-        (afplay /System/Library/Sounds/Sosumi.aiff &)
-        # (say -v "Daniel" "$_last_command" &)
-    fi
-    _last_command=""
+    # Ring the terminal bell rather than spawning afplay: macOS 15's coreaudiod leaks ~2 MB and
+    # ~27 Mach ports per short-lived audio client and never frees them, so an afplay per
+    # command grows it to GBs. iTerm plays the bell from its one long-lived audio client.
+    printf '\a'
 }
