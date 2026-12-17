@@ -559,7 +559,9 @@ vim.api.nvim_create_autocmd("VimEnter", {
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
     local clients = vim.lsp.get_clients({ name = "biome" })
-    vim.lsp.stop_client(clients)
+    for _, client in ipairs(clients) do
+      client:stop()
+    end
     vim.wait(500, function()
       for _, client in ipairs(clients) do
         if not client:is_stopped() then

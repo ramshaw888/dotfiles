@@ -31,7 +31,9 @@ set number
 set mouse=a
 set tabstop=2
 set shiftwidth=2
-set foldmethod=syntax
+" syntax folding re-scans the whole file with the regex highlighter on redraw; on big TS files
+" closing a :Gdiff split took 75s+. indent is cheap and close enough.
+set foldmethod=indent
 set foldlevelstart=20
 set foldlevel=0
 set undofile
